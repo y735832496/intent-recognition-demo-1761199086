@@ -1,0 +1,86 @@
+import pandas as pd
+import numpy as np
+from torch.utils.data import Dataset, DataLoader
+
+class IntentDataset(Dataset):
+    """Custom dataset for intent recognition."""
+    def __init__(self, data_file):
+        self.data = pd.read_csv(data_file)
+        self.texts = self.data['text'].values
+        self.labels = self.data['label'].values
+
+    def __len__(self):
+        return len(self.texts)
+
+    def __getitem__(self, idx):
+        text = self.texts[idx]
+        label = self.labels[idx]
+        return text, label
+
+def collate_fn(batch):
+    """Function to handle variable length sequences in batch."""
+    texts, labels = zip(*batch)
+    return np.array(texts), np.array(labels)
+
+# model.py
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.nn import Transformer
+
+class IntentModel(nn.Module):
+    """Model with Multi-Head Attention for Intent Recognition."""
+    def __init__(self, input_dim, output_dim, hidden_dim, num_heads, num_layers, dropout):
+        super(IntentModel, self).__init__()
+        self.embedding = nn.Embedding(input_dim, hidden_dim)
+        self.transformer = Transformer(d_model=hidden_dim, nhead=num_heads, num_layers=num_layers, dropout=dropout)
+        self.fc = nn.Linear(hidden_dim, output_dim)
+
+    def forward(self, src):
+        src = self.embedding(src)
+        src = self.transformer(src)
+        src = src.mean(dim=1)  # Average pooling over the sequence
+        src = self.fc(src)
+        return F.log_softmax(src, dim=1)
+
+# prediction.py
+import torch
+
+def predict(model, text, device):
+    """Predict the intent of a single text."""
+    model.eval()
+    text = torch.tensor([text], dtype=torch.long).to(device)
+    with torch.no_grad():
+        output = model(text)
+        _, predicted = torch.max(output, 1)
+    return predicted.item()
+
+# main.py
+import torch
+from data_loader import IntentDataset, collate_fn
+from model import IntentModel
+from config import config
+
+def main():
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dataset = IntentDataset('data.csv')
+    dataloader = DataLoader(dataset, batch_size=config['training']['batch_size'], collate_fn=collate_fn)
+    
+    model = IntentModel(**config['model']).to(device)
+    criterion = torch.nn.CrossEntropyLoss()
+    optimizer = torch.optim.Adam(model.parameters(), lr=config['training']['learning_rate'])
+
+    for epoch in range(config['training']['num_epochs']):
+        model.train()
+        for texts, labels in dataloader:
+            texts = torch.tensor(texts, dtype=torch.long).to(device)
+            labels = torch.tensor(labels, dtype=torch.long).to(device)
+            optimizer.zero_grad()
+            outputs = model(texts)
+            loss = criterion(outputs, labels)
+            loss.backward()
+            optimizer.step()
+        print(f'Epoch {epoch+1}/{config["training"]["num_epochs"]}, Loss: {loss.item()}')
+
+if __name__ == '__main__':
+    main()
